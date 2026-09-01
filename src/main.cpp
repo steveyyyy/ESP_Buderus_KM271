@@ -11,6 +11,7 @@
 #include <telnet.h>
 #include <webUI.h>
 #include <webUIupdates.h>
+#include <applicationController.h>
 
 /* D E C L A R A T I O N S ****************************************************/
 static muTimer heartbeat = muTimer();      // timer for heartbeat signal
@@ -29,6 +30,7 @@ static const char *TAG = "MAIN"; // LOG TAG
 
 static auto &wdt = EspSysUtil::Wdt::getInstance();
 static auto &ota = EspSysUtil::OTA::getInstance();
+ApplicationController applicationController;
 
 /**
  * *******************************************************************
@@ -48,14 +50,15 @@ void storeData() {
  * @param   none
  * @return  none
  * *******************************************************************/
-void setup() {
+void ApplicationController::begin() {
 
   // Message Service Setup (before use of ESP_LOGx)
   messageSetup();
 
   // check for multiple reset
   mrd = new EspSysUtil::MRD32(MRD_TIMEOUT, MRD_RETRIES);
-  if (mrd->detectMultipleResets()) {
+  const bool forceSetupMode = mrd->detectMultipleResets();
+  if (forceSetupMode) {
     ESP_LOGI(TAG, "SETUP-MODE-REASON: MRD detected");
     setupMode = true;
   }
@@ -69,7 +72,12 @@ void setup() {
   }
 
   // basic setup functions
-  basicSetup();
+  basicSetup(forceSetupMode);
+
+  // basicSetup may leave setup mode after finding a wired Ethernet link.
+  if (!setupMode && !wdt.isActive()) {
+    wdt.enable();
+  }
 
   // Setup OTA
   ArduinoOTA.onStart([]() {
@@ -121,7 +129,7 @@ void setup() {
  * @param   none
  * @return  none
  * *******************************************************************/
-void loop() {
+void ApplicationController::update() {
 
   // reset watchdog
   if (wdt.isActive() && wdtTimer.cycleTrigger(2000)) {
@@ -219,3 +227,7 @@ void loop() {
 
   main_reboot = false; // reset reboot flag
 }
+
+void setup() { applicationController.begin(); }
+
+void loop() { applicationController.update(); }

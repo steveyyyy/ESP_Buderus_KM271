@@ -42,7 +42,7 @@ extern s_eth eth;
 
 /* P R O T O T Y P E S ********************************************************/
 void checkWiFi();
-void basicSetup();
+void basicSetup(bool forceSetupMode = false);
 void sendWiFiInfo();
 void sendETHInfo();
 void storeData();

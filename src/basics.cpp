@@ -10,7 +10,7 @@
 /* P R O T O T Y P E S ********************************************************/
 void ntpSetup();
 void setupOTA();
-void setup_wifi();
+void setupWiFi();
 
 /* D E C L A R A T I O N S ****************************************************/
 s_wifi wifi; // global WiFi Informations
@@ -18,7 +18,19 @@ s_eth eth;   // global ETH Informations
 
 static muTimer wifiReconnectTimer = muTimer(); // timer for reconnect delay
 static int wifi_retry = 0;
+static bool ethernetSelected = false;
+static bool wifiInitialized = false;
 static const char *TAG = "SETUP"; // LOG TAG
+
+static void stopWiFi() {
+  if (WiFi.getMode() != WIFI_MODE_NULL) {
+    WiFi.setAutoReconnect(false);
+    WiFi.disconnect(true, false);
+    WiFi.mode(WIFI_OFF);
+    wifi.connected = false;
+    ESP_LOGI(TAG, "Ethernet link active - WiFi disabled");
+  }
+}
 
 /**
  * *******************************************************************
@@ -78,6 +90,23 @@ void onWiFiGotIP(WiFiEvent_t event, WiFiEventInfo_t info) {
  * *******************************************************************/
 void checkWiFi() {
 
+  // A physical Ethernet link owns networking, even while DHCP is pending.
+  // This prevents WiFi fallback from racing Ethernet address assignment.
+  if (config.eth.enable && (ethernetSelected || ETH.linkUp())) {
+    ethernetSelected = true;
+    wifiReconnectTimer.delayReset();
+    wifi_retry = 0;
+    stopWiFi();
+    return;
+  }
+
+  // Ethernet may have been selected during boot and disconnected later.
+  // Initialize the complete WiFi station policy only when fallback is needed.
+  if (!wifiInitialized) {
+    setupWiFi();
+    return;
+  }
+
   // Ethernet is also not connected - so we need to establish WiFi
   if (wifiReconnectTimer.delayOnTrigger((!wifi.connected && !eth.connected), WIFI_RECONNECT)) {
     wifiReconnectTimer.delayReset();
@@ -109,6 +138,8 @@ void checkWiFi() {
  * @return  none
  * *******************************************************************/
 void setupWiFi() {
+
+  wifiInitialized = true;
 
   if (setupMode) {
     // start Accesspoint for initial setup
@@ -149,6 +180,9 @@ void onEthEvent(arduino_event_id_t event, arduino_event_info_t info) {
     break;
   case ARDUINO_EVENT_ETH_CONNECTED:
     ESP_LOGI(TAG, "ETH Connected");
+    eth.linkUp = true;
+    ethernetSelected = true;
+    stopWiFi();
     break;
   case ARDUINO_EVENT_ETH_GOT_IP:
     eth.connected = true;
@@ -162,10 +196,14 @@ void onEthEvent(arduino_event_id_t event, arduino_event_info_t info) {
   case ARDUINO_EVENT_ETH_DISCONNECTED:
     ESP_LOGI(TAG, "ETH Disconnected");
     eth.connected = false;
+    eth.linkUp = false;
+    ethernetSelected = false;
     break;
   case ARDUINO_EVENT_ETH_STOP:
     ESP_LOGI(TAG, "ETH Stopped");
     eth.connected = false;
+    eth.linkUp = false;
+    ethernetSelected = false;
     break;
   default:
     break;
@@ -194,23 +232,49 @@ void setupETH() {
   }
 }
 
+static bool waitForEthernetLink(unsigned long timeoutMs) {
+  const unsigned long startedAt = millis();
+  while (millis() - startedAt < timeoutMs) {
+    if (ETH.linkUp() || eth.linkUp) {
+      ethernetSelected = true;
+      return true;
+    }
+    delay(10);
+    yield();
+  }
+  return false;
+}
+
 /**
  * *******************************************************************
  * @brief   Call all basic Setup functions at once
  * @param   none
  * @return  none
  * *******************************************************************/
-void basicSetup() {
+void basicSetup(bool forceSetupMode) {
 
   // check internal restart reason
   EspSysUtil::RestartReason::readLocal();
 
-  // WiFi
-  setupWiFi();
-
-  // Ethernet
+  // Ethernet must be probed before WiFi.  Link detection is intentionally
+  // based on the cable, not DHCP, so a slow DHCP server cannot start WiFi.
   if (config.eth.enable) {
     setupETH();
+    waitForEthernetLink(3000);
+  }
+
+  if (ethernetSelected) {
+    stopWiFi();
+    // A missing WiFi SSID may have selected setup mode during config loading.
+    // Ethernet is a valid primary interface; only an explicit multi-reset
+    // request is allowed to keep the application in setup mode.
+    if (setupMode && !forceSetupMode) {
+      setupMode = false;
+      configGPIO();
+      ESP_LOGI(TAG, "Setup mode cancelled: Ethernet link is available");
+    }
+  } else {
+    setupWiFi();
   }
 
   // NTP
